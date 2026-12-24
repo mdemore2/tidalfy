@@ -2,6 +2,7 @@ import logging
 import requests
 import tidalapi
 import concurrent.futures
+import unicodedata
 from typing import Union
 from src.tidalfy_common import Playlist, Track
 
@@ -106,27 +107,33 @@ class TidalWrapper:
         return r.json()["uuid"]
 
     def _check_results(self, results: list, track: Track) -> tuple:
-        max_score = 0
-        max_id = None
+        def normalize(value):
+            return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+        title = normalize(track.title)
+        artist = normalize(track.artist)
+        album = normalize(track.album)
+        best = None
+        best_album_match = False
         for result in results:
-            score = 0
-            if result.name == track.title:
-                score += 1
-            if result.artist.name == track.artist:
-                score += 3
-            if result.album.name == track.album:
-                score += 5
-            if score > 8:
-                track.tidal_id = result.id
-                return track, True
-            else:
-                if score > max_score:
-                    max_score = score
-                    max_id = result.id
-        if max_score > 0:
-            # TODO: add logging for partial match
-            track.tidal_id = max_id
-            return track, True
-        else:
-            # TODO: add logging for song not found
+            name = normalize(result.name)
+            version = getattr(result, "version", None)
+            titles = {name}
+            if version:
+                titles.update((
+                    normalize(f"{result.name} ({version})"),
+                    normalize(f"{result.name} - {version}"),
+                ))
+            credited_artists = [result.artist, *(getattr(result, "artists", None) or [])]
+            if title not in titles or not any(
+                normalize(credited.name) == artist for credited in credited_artists
+            ):
+                continue
+            album_match = normalize(result.album.name) == album
+            if best is None or (album_match and not best_album_match):
+                best = result
+                best_album_match = album_match
+        if best is None:
             return track, False
+        track.tidal_id = best.id
+        return track, True
